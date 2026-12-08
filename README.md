@@ -8,7 +8,8 @@ https://gitlab.gnome.org/GNOME/gimp/
 
 ## How to do a flatpak release
 
-A step by step procedure for the package maintainer(s) and contributors
+A bot may complete most of the process written below. Even so, if needed,
+there is a step by step procedure for the package maintainer(s) and contributors
 when a new build needs to be released.
 
 * Create a branch off the main branch (`master` for a stable release,
@@ -31,7 +32,7 @@ $ git checkout -b wip/release/2-10-24
   - the "version" of "org.gimp.GIMP.Manual" extension with GIMP app version (`major.minor`)
 
 * If the GIMP release has not been tagged yet, set the "gimp" module to
-  `HEAD` of the source by changing "commit" (the same goes for babl and GEGL):
+  `HEAD` of the source by changing "commit":
 
 ```
                  {
