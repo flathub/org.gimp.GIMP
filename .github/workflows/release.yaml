@@ -1,0 +1,203 @@
+name: Make release on Flathub #needs human approval with Merge button
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  sync-release:
+    runs-on: ubuntu-latest
+    if: github.repository_owner == 'flathub' || github.event_name == 'workflow_dispatch'
+    concurrency:
+      group: sync-release-${{ matrix.branch }}
+      cancel-in-progress: false
+    strategy:
+      matrix:
+        branch: [ master, beta ]
+    steps:
+      - name: Checkout Flathub repo
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.branch }}
+          fetch-depth: 0
+
+      - name: Check upstream GIMP release MR and tag
+        id: release
+        env:
+          BASE_BRANCH: ${{ matrix.branch }}
+        run: |
+          set -euo pipefail
+
+          GITLAB_API="https://gitlab.gnome.org/api/v4/projects/GNOME%2Fgimp"
+
+          tag_to_ver() { echo "$1" | sed -e 's/^GIMP_//' -e 's/_RC/-RC/' -e 's/_/./g'; }
+
+          write_outputs() {
+            echo "version=$1"               >> "$GITHUB_OUTPUT"
+            echo "sha=$2"                   >> "$GITHUB_OUTPUT"
+            echo "tag=$3"                   >> "$GITHUB_OUTPUT"
+            echo "branch=release/${1//./-}" >> "$GITHUB_OUTPUT"
+            echo "ref_url=$4"               >> "$GITHUB_OUTPUT"
+          }
+
+          # Current GIMP version on Flathub
+          base_tag=$(jq -r '.modules[] | objects | select(.name == "gimp").sources[] | select(.type == "git").tag // empty' org.gimp.GIMP.json)
+          base_ver=$(tag_to_ver "${base_tag:-GIMP_0_0_0}")
+
+          # Latest GIMP version from GitLab tag
+          if [ "$BASE_BRANCH" = "master" ]; then
+            tag_pattern='^GIMP_[0-9]+_[0-9]*[02468]_[0-9]+$'
+          else
+            tag_pattern='^GIMP_[0-9]+_([0-9]*[13579]_[0-9]+(_RC[0-9]+)?|[0-9]*[02468]_[0-9]+_RC[0-9]+)$'
+          fi
+          tags_json=$(curl -fsSL --retry 2 --retry-all-errors "$GITLAB_API/repository/tags?search=%5EGIMP_&per_page=50")
+          tag_line=$(
+            echo "$tags_json" \
+              | jq -r --arg re "$tag_pattern" '.[] | select(.name | test($re)) | "\(.name) \(.commit.id)"' \
+              | sed 's/_RC/~RC/' | sort -k1,1 -rV | sed 's/~RC/_RC/' | sed -n '1p'
+          )
+          if [ -n "$tag_line" ]; then
+            read -r tag tag_sha <<< "$tag_line"
+            tag_ver=$(tag_to_ver "$tag")
+            if dpkg --compare-versions "${tag_ver//-RC/~rc}" gt "${base_ver//-RC/~rc}"; then
+              printf "(INFO): new tag found for $BASE_BRANCH: $tag\n"
+              write_outputs "$tag_ver" "$tag_sha" "$tag" "https://gitlab.gnome.org/GNOME/gimp/-/tags/$tag"
+              exit 0
+            fi
+          fi
+
+          # Latest GIMP version from GitLab MR (with "Release" label)
+          if [ "$BASE_BRANCH" = "master" ]; then
+            mr_pattern='^((\[Draft\]|\(Draft\)|Draft:)\s*)?Release GIMP [0-9]+\.[0-9]*[02468]\.[0-9]+$'
+          else
+            mr_pattern='^((\[Draft\]|\(Draft\)|Draft:)\s*)?Release GIMP [0-9]+\.([0-9]*[13579]\.[0-9]+([ -]RC[0-9]+)?|[0-9]*[02468]\.[0-9]+[ -]RC[0-9]+)$'
+          fi
+          mrs_json=$(curl -fsSL --retry 2 --retry-all-errors "$GITLAB_API/merge_requests?state=opened&labels=Release&in=title&search=Release+GIMP&per_page=20")
+          mr_line=$(
+            echo "$mrs_json" | jq -r --arg re "$mr_pattern" --argjson tags "$(echo "$tags_json" | jq '[.[].name]')" '
+              .[]
+              | select(.sha != null and .source_project_id == .target_project_id)
+              | (.title | gsub("^\\s+|\\s+$"; "")) as $title
+              | select($title | test($re; "i"))
+              | ($title | sub("^((\\[Draft\\]|\\(Draft\\)|Draft:)\\s*)?Release GIMP "; ""; "i") | gsub(" "; "-") | ascii_upcase) as $ver
+              | select(($tags | index("GIMP_" + ($ver | gsub("[.-]"; "_")))) | not)
+              | "\($ver) \(.sha) \(.web_url)"
+            ' | sed 's/-RC/~RC/' | sort -k1,1 -rV | sed 's/~RC/-RC/' | sed -n '1p'
+          )
+          if [ -n "$mr_line" ]; then
+            read -r mr_ver mr_sha mr_url <<< "$mr_line"
+            if dpkg --compare-versions "${mr_ver//-RC/~rc}" gt "${base_ver//-RC/~rc}"; then
+              printf "(INFO): open release MR found for $BASE_BRANCH: Release GIMP $mr_ver\n"
+              write_outputs "$mr_ver" "$mr_sha" "" "$mr_url"
+              exit 0
+            fi
+          fi
+
+          printf "(INFO): no open release MR or new tag found for $BASE_BRANCH.\n"
+
+      - name: Update GIMP and other modules commit SHA/tag
+        if: steps.release.outputs.version != ''
+        env:
+          BASE_BRANCH: ${{ matrix.branch }}
+          RELEASE_BRANCH: ${{ steps.release.outputs.branch }}
+          GIMP_VERSION: ${{ steps.release.outputs.version }}
+          GIMP_TAG: ${{ steps.release.outputs.tag }}
+          GIMP_SHA: ${{ steps.release.outputs.sha }}
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          prev_head=$(git rev-parse HEAD)
+          if git ls-remote --exit-code --heads origin "$RELEASE_BRANCH" >/dev/null 2>&1; then
+            git fetch origin "+refs/heads/$RELEASE_BRANCH:refs/remotes/origin/$RELEASE_BRANCH"
+            git checkout -B "$RELEASE_BRANCH" "origin/$RELEASE_BRANCH"
+            prev_head=$(git rev-parse HEAD)
+            if ! git rebase "$BASE_BRANCH"; then
+              git rebase --abort
+              printf "\033[33m(WARNING)\033[0m: could not auto-rebase $RELEASE_BRANCH onto $BASE_BRANCH due to conflicts; continuing without rebase.\n"
+            fi
+          else
+            git checkout -B "$RELEASE_BRANCH"
+          fi
+
+          for mod in babl gegl gimp; do
+            if [ "$mod" = "gimp" ]; then
+              mod_tag="$GIMP_TAG"
+              mod_sha="$GIMP_SHA"
+            else
+              prefix=${mod^^}
+              tag_line=$(
+                curl -fsSL --retry 3 --retry-all-errors "https://gitlab.gnome.org/api/v4/projects/GNOME%2F${mod}/repository/tags?search=%5E${prefix}_&per_page=20" \
+                  | jq -r --arg re "^${prefix}_[0-9]+_[0-9]+_[0-9]+$" '.[] | select(.name | test($re)) | "\(.name) \(.commit.id)"' \
+                  | sort -k1,1 -rV | sed -n '1p'
+              )
+              [ -n "$tag_line" ] || continue
+              read -r mod_tag mod_sha <<< "$tag_line"
+              [ -n "$mod_tag" ] || continue
+            fi
+            tmp=$(mktemp)
+            jq --indent 4 --arg mod "$mod" --arg tag "$mod_tag" --arg sha "$mod_sha" '
+              (.modules[] | objects | select(.name == $mod).sources[] | select(.type == "git")) |=
+                if $tag != "" then {type, url, tag: $tag, commit: $sha} + del(.type, .url, .tag, .commit)
+                else {type, url, commit: $sha} + del(.type, .url, .tag, .commit) end
+            ' org.gimp.GIMP.json > "$tmp" && mv "$tmp" org.gimp.GIMP.json
+          done
+          tmp=$(mktemp)
+          jq --indent 4 --arg ver "$GIMP_VERSION" '
+            ($ver | split(".")) as $v
+            | (."add-extensions"."org.gimp.GIMP.Plugin" | objects).version = $v[0]
+            | (."add-extensions"."org.gimp.GIMP.Manual" | objects).version = "\($v[0]).\($v[1])"
+          ' org.gimp.GIMP.json > "$tmp" && mv "$tmp" org.gimp.GIMP.json
+
+          if ! git diff --quiet org.gimp.GIMP.json; then
+            if [ -n "$GIMP_TAG" ]; then
+              git commit -m "Release GIMP $GIMP_VERSION" org.gimp.GIMP.json
+            else
+              git commit -m "Update GIMP commit to $GIMP_SHA" org.gimp.GIMP.json
+            fi
+          fi
+          if [ "$(git rev-parse HEAD)" != "$prev_head" ]; then
+            git push --force-with-lease origin "$RELEASE_BRANCH"
+          else
+            printf "(INFO): org.gimp.GIMP.json is already up to date.\n"
+          fi
+
+      - name: Open PR on GitHub if one does not already exist
+        if: steps.release.outputs.version != ''
+        env:
+          BASE_BRANCH: ${{ matrix.branch }}
+          RELEASE_BRANCH: ${{ steps.release.outputs.branch }}
+          GIMP_VERSION: ${{ steps.release.outputs.version }}
+          GIMP_TAG: ${{ steps.release.outputs.tag }}
+          REF_URL: ${{ steps.release.outputs.ref_url }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          body="Semi-automated release for GIMP $GIMP_VERSION (${REF_URL})."
+          pr_line=$(
+            gh pr list --state all --head "$RELEASE_BRANCH" --base "$BASE_BRANCH" --json url,isDraft,body,headRepositoryOwner \
+              | jq -r --arg owner "${{ github.repository_owner }}" --arg ref "$REF_URL" '[.[] | select(.headRepositoryOwner.login == $owner)][0] | select(.) | "\(.url) \(.isDraft) \(.body | contains($ref))"'
+          )
+          if [ -z "$pr_line" ]; then
+            gh pr create \
+              --base "$BASE_BRANCH" \
+              --head "$RELEASE_BRANCH" \
+              --title "Release GIMP $GIMP_VERSION" \
+              --body "$body" \
+              --label "${{ matrix.branch == 'master' && '1. Stable' || '1. Beta' }}"
+              # Draft PRs do not trigger Flathub's build bot automatically (and bot comments from github-actions[bot] are ignored)
+              # ${{ steps.release.outputs.tag == '' && '--draft' || '' }}
+          else
+            read -r existing_pr is_draft body_matches <<< "$pr_line"
+            if [ -n "$GIMP_TAG" ]; then
+              [ "$body_matches" = "true" ] || gh pr edit "$existing_pr" --body "$(gh pr view "$existing_pr" --json body | jq -r --arg ref "$REF_URL" '.body | sub("https://gitlab\\.gnome\\.org/GNOME/gimp/-/merge_requests/[0-9]+"; $ref)')"
+              [ "$is_draft" = "true" ] && gh pr ready "$existing_pr" || true
+            fi
+            printf "(INFO): updated existing Flathub PR: $existing_pr\n"
+          fi
