@@ -153,6 +153,7 @@ jobs:
             ($ver | split(".")) as $v
             | (."add-extensions"."org.gimp.GIMP.Plugin" | objects).version = $v[0]
             | (."add-extensions"."org.gimp.GIMP.Manual" | objects).version = "\($v[0]).\($v[1])"
+            | (."add-extensions"."org.gimp.GIMP.Manual" | objects).directory = "share/gimp/\($v[0]).0/help"
           ' org.gimp.GIMP.json > "$tmp" && mv "$tmp" org.gimp.GIMP.json
 
           if ! git diff --quiet org.gimp.GIMP.json; then
