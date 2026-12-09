@@ -836,7 +836,7 @@
                 {
                     "type": "git",
                     "url": "https://gitlab.gnome.org/GNOME/gimp.git",
-                    "commit": "c7e4706a6d48878e125fec5dd5a0a430e821c679"
+                    "commit": "d8a2a740c3aecfed6662526731e49f2488597d29"
                 },
                 {
                     "type": "shell",
