@@ -64,7 +64,7 @@
         },
         "org.gimp.GIMP.Manual": {
             "version": "8.4",
-            "directory": "share/gimp/3.0/help",
+            "directory": "share/gimp/8.0/help",
             "locale-subset": true,
             "no-autodownload": true
         }
