@@ -100,6 +100,7 @@ jobs:
           printf "(INFO): no open release MR or new tag found for $BASE_BRANCH.\n"
 
       - name: Update GIMP and other modules commit SHA/tag
+        id: commit
         if: steps.release.outputs.version != ''
         env:
           BASE_BRANCH: ${{ matrix.branch }}
@@ -165,11 +166,14 @@ jobs:
           fi
           if [ "$(git rev-parse HEAD)" != "$prev_head" ]; then
             git push --force-with-lease origin "$RELEASE_BRANCH"
+            echo "changed=true" >> "$GITHUB_OUTPUT"
           else
             printf "(INFO): org.gimp.GIMP.json is already up to date.\n"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Open PR on GitHub if one does not already exist
+        id: pr
         if: steps.release.outputs.version != ''
         env:
           BASE_BRANCH: ${{ matrix.branch }}
@@ -177,6 +181,7 @@ jobs:
           GIMP_VERSION: ${{ steps.release.outputs.version }}
           GIMP_TAG: ${{ steps.release.outputs.tag }}
           REF_URL: ${{ steps.release.outputs.ref_url }}
+          CHANGED: ${{ steps.commit.outputs.changed }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
@@ -194,11 +199,23 @@ jobs:
               --label "${{ matrix.branch == 'master' && '1. Stable' || '1. Beta' }}"
               # Draft PRs do not trigger Flathub's build bot automatically (and bot comments from github-actions[bot] are ignored)
               # ${{ steps.release.outputs.tag == '' && '--draft' || '' }}
+            CHANGED=true
           else
             read -r existing_pr is_draft body_matches <<< "$pr_line"
             if [ -n "$GIMP_TAG" ]; then
-              [ "$body_matches" = "true" ] || gh pr edit "$existing_pr" --body "$(gh pr view "$existing_pr" --json body | jq -r --arg ref "$REF_URL" '.body | sub("https://gitlab\\.gnome\\.org/GNOME/gimp/-/merge_requests/[0-9]+"; $ref)')"
-              [ "$is_draft" = "true" ] && gh pr ready "$existing_pr" || true
+              if [ "$body_matches" != "true" ]; then
+                gh pr edit "$existing_pr" --body "$(gh pr view "$existing_pr" --json body | jq -r --arg ref "$REF_URL" '.body | sub("https://gitlab\\.gnome\\.org/GNOME/gimp/-/merge_requests/[0-9]+"; $ref)')"
+                CHANGED=true
+              fi
+              if [ "$is_draft" = "true" ]; then
+                gh pr ready "$existing_pr"
+                CHANGED=true
+              fi
             fi
-            printf "(INFO): updated existing Flathub PR: $existing_pr\n"
+            if [ "$CHANGED" = "true" ]; then
+              printf "(INFO): created/updated Flathub PR: $existing_pr\n"
+            else
+              printf "(INFO): existing Flathub PR is already up to date: $existing_pr\n"
+            fi
           fi
+          echo "changed=$CHANGED" >> "$GITHUB_OUTPUT"
