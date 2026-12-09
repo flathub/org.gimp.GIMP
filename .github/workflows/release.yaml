@@ -219,3 +219,71 @@ jobs:
             fi
           fi
           echo "changed=$CHANGED" >> "$GITHUB_OUTPUT"
+
+      - name: Report Flathub test build on GitLab MR
+        if: steps.release.outputs.tag == '' && steps.pr.outputs.changed == 'false'
+        env:
+          BASE_BRANCH: ${{ matrix.branch }}
+          RELEASE_BRANCH: ${{ steps.release.outputs.branch }}
+          REF_URL: ${{ steps.release.outputs.ref_url }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WILBOT_GUEST_TOKEN: ${{ secrets.WILBOT_GUEST_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${WILBOT_GUEST_TOKEN:-}" ]; then
+            printf "\033[33m(WARNING)\033[0m: WILBOT_GUEST_TOKEN is not set.\n"
+            exit 1
+          fi
+
+          pr_number=$(
+            gh pr list --state open --head "$RELEASE_BRANCH" --base "$BASE_BRANCH" --json number,headRepositoryOwner \
+              | jq -r --arg owner "${{ github.repository_owner }}" '[.[] | select(.headRepositoryOwner.login == $owner)][0].number // empty'
+          )
+          [ -n "$pr_number" ] || exit 0
+          commit_date=$(TZ=UTC0 git log -1 --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ HEAD)
+          build_line=$(
+            gh api --paginate "repos/${{ github.repository }}/issues/$pr_number/comments" \
+              | jq -s 'add' \
+              | jq -r --arg since "$commit_date" '
+                [ .[]
+                  | select(.user.login == "flathubbot" and .created_at > $since)
+                  | (.body | capture("flatpak install[^\\n]*\\s(?<url>https://[^\\s`]+)")) as $m
+                  | "\($m.url) \(.html_url)"
+                ] | last // empty
+              '
+          )
+          if [ -z "$build_line" ]; then
+            printf "(INFO): no Flathub test build comment found yet after $commit_date.\n"
+            exit 0
+          fi
+          read -r flatpakref comment_url <<< "$build_line"
+
+          GITLAB_API="https://gitlab.gnome.org/api/v4/projects/GNOME%2Fgimp"
+          mr_iid="${REF_URL##*/}"
+          notes_json=$(
+            curl -fsSL --retry 2 --retry-all-errors \
+              --header "PRIVATE-TOKEN: $WILBOT_GUEST_TOKEN" \
+              "$GITLAB_API/merge_requests/$mr_iid/notes?per_page=100&sort=desc&order_by=created_at"
+          )
+          if echo "$notes_json" | jq -e --arg ref "$flatpakref" 'any(.[]; .body | contains($ref))' >/dev/null; then
+            printf "(INFO): Flathub test build ($flatpakref) already reported on GitLab MR !$mr_iid.\n"
+            exit 0
+          fi
+          jq -Rs '{body: rtrimstr("\n")}' <<EOF | curl -fsSL --retry 2 --retry-all-errors \
+            --request POST \
+            --header "PRIVATE-TOKEN: $WILBOT_GUEST_TOKEN" \
+            --header "Content-Type: application/json" \
+            --data @- \
+            "$GITLAB_API/merge_requests/$mr_iid/notes" >/dev/null
+          [Flathub PR #$pr_number]($comment_url) created the following test binaries:
+
+          * [Flatpak (x86_64 and Aarch64)]($flatpakref) (\`flatpak install --user $flatpakref\`)
+
+          ⚠  We remind that these are unstable builds and even for packages
+          which usually come with auto-updates (such as Windows MSIX, Linux
+          Flatpak or Linux Snap), it isn't the case here. Therefore after thorough testing
+          and commenting, we highly recommend not to forget to uninstall the
+          test package. ⚠
+          EOF
+          printf "(INFO): reported Flathub test build ($flatpakref) on GitLab MR !$mr_iid.\n"
