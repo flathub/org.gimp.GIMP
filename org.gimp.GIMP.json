@@ -55,7 +55,7 @@
     ],
     "add-extensions": {
         "org.gimp.GIMP.Plugin": {
-            "version": "3",
+            "version": "8",
             "directory": "extensions",
             "add-ld-path": "lib",
             "merge-dirs": "plug-ins;scripts",
@@ -63,8 +63,8 @@
             "no-autodownload": true
         },
         "org.gimp.GIMP.Manual": {
-            "version": "3.2",
-            "directory": "share/gimp/3.0/help",
+            "version": "8.4",
+            "directory": "share/gimp/8.0/help",
             "locale-subset": true,
             "no-autodownload": true
         }
@@ -836,8 +836,7 @@
                 {
                     "type": "git",
                     "url": "https://gitlab.gnome.org/GNOME/gimp.git",
-                    "tag": "GIMP_3_2_8",
-                    "commit": "7addd2b77efb798bbdc4d2fb082e786a48478ced"
+                    "commit": "d7c9655aa2a33ef51bf946a82e2407df4a23577f"
                 },
                 {
                     "type": "shell",
