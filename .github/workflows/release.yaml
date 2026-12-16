@@ -34,6 +34,13 @@ jobs:
         run: |
           set -euo pipefail
 
+          LATEST_API_TOKEN=20271209
+          printf "(INFO) Token expire date is $(date -d "$LATEST_API_TOKEN" +"%x")\n"
+          if [ "$(date +%Y%m%d)" -ge "$LATEST_API_TOKEN" ]; then
+            printf '\033[31m(ERROR)\033[0m Classic token for gitlab_webhook dispatch expired. Please ask the packager or maintainer to issue a new one on https://github.com/settings/tokens then ask the maintainer to save its value on GitLab webhooks.\n';
+            exit 1;
+          fi
+
           GITLAB_API="https://gitlab.gnome.org/api/v4/projects/GNOME%2Fgimp"
 
           tag_to_ver() { echo "$1" | sed -e 's/^GIMP_//' -e 's/_RC/-RC/' -e 's/_/./g'; }
