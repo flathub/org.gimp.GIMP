@@ -1,0 +1,7 @@
+#there is no reason to allow issues on this separate tracker
+#it is easy to miss issues here. Happened many times in the past.
+blank_issues_enabled: false
+contact_links:
+  - name: Report a bug
+    url: https://www.gimp.org/bugs/
+    about: Please report bugs in GIMP flatpak directly to the upstream GIMP tracker.
