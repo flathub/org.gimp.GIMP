@@ -2,9 +2,8 @@
 
 This is the official flatpak repository by the upstream GIMP team.
 
-Though you can report bugs specific to this package here, you should
-report non-package specific bugs to our main tracker:
-https://gitlab.gnome.org/GNOME/gimp/
+You should report bugs to our main tracker, following the instructions:
+https://www.gimp.org/bugs/
 
 ## How to do a flatpak release
 
